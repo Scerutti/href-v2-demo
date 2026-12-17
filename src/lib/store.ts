@@ -1,9 +1,15 @@
 import { promises as fs } from "fs"
+import os from "os"
 import path from "path"
 import type { StoreData } from "./types"
 
-const DATA_DIR = path.join(process.cwd(), "data")
+const IS_VERCEL = Boolean(process.env.VERCEL)
+const DATA_DIR = IS_VERCEL
+  ? path.join(os.tmpdir(), "href-v2-data")
+  : path.join(process.cwd(), "data")
 const STORE_PATH = path.join(DATA_DIR, "store.json")
+
+let memoryCache: StoreData | null = null
 
 function createInitialStore(): StoreData {
   const now = new Date().toISOString()
@@ -96,7 +102,7 @@ export async function readStore(): Promise<StoreData> {
     const raw = await fs.readFile(STORE_PATH, "utf-8")
     const parsed = JSON.parse(raw) as Partial<StoreData>
     const fallback = createInitialStore()
-    return {
+    const hydrated: StoreData = {
       posConfig: parsed.posConfig ?? fallback.posConfig,
       standaloneProducts: Array.isArray(parsed.standaloneProducts)
         ? parsed.standaloneProducts
@@ -109,21 +115,30 @@ export async function readStore(): Promise<StoreData> {
       orders: Array.isArray(parsed.orders) ? parsed.orders : fallback.orders,
       updatedAt: parsed.updatedAt ?? fallback.updatedAt,
     }
+    memoryCache = hydrated
+    return hydrated
   } catch {
+    if (memoryCache) return memoryCache
     const initial = createInitialStore()
-    await writeStore(initial)
-    return initial
+    return writeStore(initial)
   }
 }
 
 export async function writeStore(data: StoreData): Promise<StoreData> {
-  await fs.mkdir(DATA_DIR, { recursive: true })
   const nextData: StoreData = {
     ...data,
     updatedAt: new Date().toISOString(),
   }
-  const tmpPath = `${STORE_PATH}.tmp`
-  await fs.writeFile(tmpPath, JSON.stringify(nextData, null, 2), "utf-8")
-  await fs.rename(tmpPath, STORE_PATH)
+  memoryCache = nextData
+
+  try {
+    await fs.mkdir(DATA_DIR, { recursive: true })
+    const tmpPath = `${STORE_PATH}.tmp`
+    await fs.writeFile(tmpPath, JSON.stringify(nextData, null, 2), "utf-8")
+    await fs.rename(tmpPath, STORE_PATH)
+  } catch {
+    // En entornos serverless con FS restringido, el estado sigue vivo en memoryCache.
+  }
+
   return nextData
 }
